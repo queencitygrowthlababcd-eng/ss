@@ -1,4 +1,8 @@
-import { getDocument } from "npm:pdfjs-dist@4.0.379";
+import { getDocument, GlobalWorkerOptions } from "npm:pdfjs-dist@4.0.379";
+
+// Disable the PDF.js worker for Deno/Edge Function environments
+// where spawning workers is not supported.
+GlobalWorkerOptions.workerSrc = "";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -7,7 +11,9 @@ const corsHeaders = {
 };
 
 async function extractTextFromPDF(pdfBytes: Uint8Array): Promise<string> {
-  const loadingTask = getDocument({ data: pdfBytes });
+  // isEvalSupported: false avoids eval()-based code paths unsafe in Deno.
+  // useSystemFonts: true prevents attempts to fetch external font resources.
+  const loadingTask = getDocument({ data: pdfBytes, isEvalSupported: false, useSystemFonts: true });
   const pdf = await loadingTask.promise;
   let fullText = "";
 
