@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
-import { supabase, getSessionId } from "@/integrations/supabase/client";
+import { getSessionId } from "@/integrations/supabase/client";
 import { Subject, DayPlan, DayTask, StudyPace } from "@/lib/planGenerator";
 import { toast } from "sonner";
 import { RewardState, calculateReward } from "@/lib/rewards";
@@ -27,12 +27,9 @@ export function useStudyPlan() {
 
     const loadPlan = async () => {
       try {
-        // Load plan with reward state
-        const { data: planData } = await supabase
-          .from("study_plans")
-          .select("total_points, chapters_completed_today, last_activity_date")
-          .eq("id", planId)
-          .maybeSingle();
+        const res = await fetch(`/api/plans/${planId}`);
+        if (!res.ok) throw new Error("Failed to load plan");
+        const { plan: planData, tasks, subjects } = await res.json();
 
         if (planData) {
           setRewardState({
@@ -41,15 +38,6 @@ export function useStudyPlan() {
             lastActivityDate: planData.last_activity_date || new Date().toISOString().split('T')[0],
           });
         }
-
-        // Load day tasks
-        const { data: tasks, error } = await supabase
-          .from("day_tasks")
-          .select("*")
-          .eq("plan_id", planId)
-          .order("date", { ascending: true });
-
-        if (error) throw error;
 
         if (!tasks || tasks.length === 0) {
           localStorage.removeItem("current-plan-id");
@@ -62,8 +50,8 @@ export function useStudyPlan() {
         const dayMap = new Map<string, DayTask[]>();
         const completed = new Set<string>();
 
-        tasks.forEach((t) => {
-          const dateStr = t.date;
+        tasks.forEach((t: any) => {
+          const dateStr = typeof t.date === "string" ? t.date.split("T")[0] : t.date;
           if (!dayMap.has(dateStr)) dayMap.set(dateStr, []);
           dayMap.get(dateStr)!.push({
             subject: t.subject,
@@ -82,19 +70,13 @@ export function useStudyPlan() {
         setPlan(loadedPlan);
         setCheckedTasks(completed);
 
-        // Load subjects too
-        const { data: subjects } = await supabase
-          .from("subjects")
-          .select("*")
-          .eq("plan_id", planId);
-
         if (subjects) {
           setExtractedSubjects(
-            subjects.map((s, i) => ({
+            subjects.map((s: any, i: number) => ({
               id: String(i),
               name: s.name,
               chapters: s.chapters,
-              examDate: s.exam_date,
+              examDate: typeof s.exam_date === "string" ? s.exam_date.split("T")[0] : s.exam_date,
             }))
           );
         }
@@ -112,45 +94,36 @@ export function useStudyPlan() {
   const savePlan = useCallback(
     async (subjects: Subject[], pace: StudyPace, generatedPlan: DayPlan[]) => {
       try {
-        const { data: planData, error: planError } = await supabase
-          .from("study_plans")
-          .insert({
-            hours_per_day: pace.hoursPerDay,
-            minutes_per_chapter: pace.minutesPerChapter,
-            session_id: getSessionId(),
-          })
-          .select("id")
-          .single();
-
-        if (planError) throw planError;
-        const newPlanId = planData.id;
-
-        // Save subjects
-        const subjectRows = subjects.map((s) => ({
-          plan_id: newPlanId,
-          name: s.name,
-          chapters: s.chapters,
-          exam_date: s.examDate,
-        }));
-        const { error: subError } = await supabase.from("subjects").insert(subjectRows);
-        if (subError) throw subError;
-
-        // Save day tasks
         const taskRows: any[] = [];
         generatedPlan.forEach((day) => {
           day.tasks.forEach((task) => {
             taskRows.push({
-              plan_id: newPlanId,
               date: day.date,
               subject: task.subject,
               chapters: task.chapters,
               type: task.type,
-              is_completed: false,
             });
           });
         });
-        const { error: taskError } = await supabase.from("day_tasks").insert(taskRows);
-        if (taskError) throw taskError;
+
+        const res = await fetch("/api/plans", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            hoursPerDay: pace.hoursPerDay,
+            minutesPerChapter: pace.minutesPerChapter,
+            sessionId: getSessionId(),
+            subjects: subjects.map((s) => ({
+              name: s.name,
+              chapters: s.chapters,
+              examDate: s.examDate,
+            })),
+            tasks: taskRows,
+          }),
+        });
+
+        if (!res.ok) throw new Error("Failed to save plan");
+        const { id: newPlanId } = await res.json();
 
         localStorage.setItem("current-plan-id", newPlanId);
         setPlanId(newPlanId);
@@ -210,30 +183,19 @@ export function useStudyPlan() {
         }
       }
 
-      // Update DB
-      const { data: tasks } = await supabase
-        .from("day_tasks")
-        .select("id")
-        .eq("plan_id", planId)
-        .eq("date", dateStr)
-        .order("created_at", { ascending: true });
-
-      if (tasks && tasks[taskIndex]) {
-        await supabase
-          .from("day_tasks")
-          .update({ is_completed: isNowCompleted })
-          .eq("id", tasks[taskIndex].id);
-      }
-
-      // Update reward state in DB
-      await supabase
-        .from("study_plans")
-        .update({
-          total_points: newState.totalPoints,
-          chapters_completed_today: newState.chaptersCompletedToday,
-          last_activity_date: newState.lastActivityDate,
-        })
-        .eq("id", planId);
+      // Update DB — toggle task and save reward state atomically
+      await fetch(`/api/plans/${planId}/task`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          date: dateStr,
+          taskIndex,
+          isCompleted: isNowCompleted,
+          totalPoints: newState.totalPoints,
+          chaptersCompletedToday: newState.chaptersCompletedToday,
+          lastActivityDate: newState.lastActivityDate,
+        }),
+      });
 
       return event;
     },
@@ -244,10 +206,11 @@ export function useStudyPlan() {
   const saveReminderSettings = useCallback(
     async (time: string, enabled: boolean) => {
       if (!planId) return;
-      await supabase
-        .from("study_plans")
-        .update({ reminder_time: time, reminder_enabled: enabled })
-        .eq("id", planId);
+      await fetch(`/api/plans/${planId}/reminder`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reminderTime: time, reminderEnabled: enabled }),
+      });
     },
     [planId]
   );

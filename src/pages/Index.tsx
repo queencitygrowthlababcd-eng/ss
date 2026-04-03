@@ -42,16 +42,10 @@ const Index = () => {
       formData.append("datesheet", datesheet);
       formData.append("grade", grade);
 
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/parse-pdfs`,
-        {
+      const response = await fetch("/api/parse-pdfs", {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY}`,
-          },
           body: formData,
-        }
-      );
+        });
 
       if (!response.ok) {
         const err = await response.json().catch(() => ({ error: "Failed to parse PDFs" }));

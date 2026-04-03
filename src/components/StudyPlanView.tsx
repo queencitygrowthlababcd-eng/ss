@@ -200,16 +200,10 @@ const StudyPlanView = ({ plan, onReset, reminder, checkedTasks, onToggleTask, on
       formData.append("subjectName", completedChapter.subject);
       uploadedImages.forEach((img, i) => formData.append(`image${i}`, img));
 
-      const response = await fetch(
-        `${import.meta.env.VITE_SUPABASE_URL}/functions/v1/generate-quiz`,
-        {
+      const response = await fetch("/api/generate-quiz", {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${import.meta.env.VITE_SUPABASE_ANON_KEY}`,
-          },
           body: formData,
-        }
-      );
+        });
 
       const data = await response.json();
 
